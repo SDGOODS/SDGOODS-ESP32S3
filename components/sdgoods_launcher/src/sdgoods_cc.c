@@ -27,6 +27,19 @@
  */
 
 #include "sdgoods_cc.h"
+/* 控制中心能力开关（谷仓IDE 新建固件时勾选生成）。
+ * 没有这个头 = 老工程/直接编译种子 ⇒ 四项默认全开，行为与改动前一致。 */
+#if defined(__has_include)
+#  if __has_include("cc_features.h")
+#    include "cc_features.h"
+#  endif
+#endif
+#ifndef SDGOODS_CC_AUDIO
+#  define SDGOODS_CC_AUDIO 1
+#  define SDGOODS_CC_BRIGHTNESS 1
+#  define SDGOODS_CC_DATA 1
+#  define SDGOODS_CC_BATTERY 1
+#endif
 #include "sdgoods_device_mode.h"
 
 #include "esp_app_desc.h"      /* esp_app_get_description：单应用模式下报「当前 app 名」 */
@@ -1369,6 +1382,9 @@ static void debug_open_cc_async(void *p)
     sdgoods_cc_open();
 }
 
+/* 关闭的功能连 debug 入口一起删掉 —— 否则 debug 分发会形成引用链，
+ * 让本该被 gc-sections 剔除的 open_data/open_volt 等函数留在 ELF 里。 */
+#if SDGOODS_CC_DATA
 static void debug_open_data_async(void *p)
 {
     (void)p;
@@ -1376,7 +1392,9 @@ static void debug_open_data_async(void *p)
     sdgoods_cc_open();
     open_data();
 }
+#endif
 
+#if SDGOODS_CC_BATTERY
 static void debug_open_volt_async(void *p)
 {
     (void)p;
@@ -1384,9 +1402,11 @@ static void debug_open_volt_async(void *p)
     sdgoods_cc_open();
     open_volt();
 }
+#endif
 
 /* which=3：音量滑块页。滑块页的手势冲突（左缘右滑返回 vs 滑块左右拖动）
  * 只能在这一页上验证，所以必须能离线打开它。 */
+#if SDGOODS_CC_AUDIO
 static void debug_open_slider_async(void *p)
 {
     (void)p;
@@ -1394,11 +1414,13 @@ static void debug_open_slider_async(void *p)
     sdgoods_cc_open();
     open_slider("Volume", 0, sdgoods_audio_get_volume(), sdgoods_audio_set_volume, true);
 }
+#endif
 
 /* which=4：**亮度**滑块页（2026-09-19 新增）。
  * 为什么要有它：音量能离线开（which=3），亮度却是「音量/亮度跨 app 同步」里
  * **同样需要被显式改一次再断言**的那一半 —— 没有入口就只能断言「恢复值等于一个
  * 从没被改过的值」，那种断言即使功能全坏也能通过（假阳性）。 */
+#if SDGOODS_CC_BRIGHTNESS
 static void debug_open_bri_async(void *p)
 {
     (void)p;
@@ -1406,17 +1428,29 @@ static void debug_open_bri_async(void *p)
     sdgoods_cc_open();
     open_slider("Brightness", CC_BRI_MIN, sdgoods_lcd_get_backlight(), apply_backlight, false);
 }
+#endif
 
 void sdgoods_cc_debug_open(int which)
 {
     /* 串口命令来自 console RX 任务 ⇒ 必须投递到 LVGL 线程执行。
      * ⚠️ 用 sdgoods_lvgl_post()（不是 lv_async_call）：后者会与 LVGL 线程并发改
      *    同一条无锁定时器链表 ⇒ 崩溃，详见 sdgoods_lvgl.h。 */
-    sdgoods_lvgl_post(which == 1 ? debug_open_data_async
-                      : which == 2 ? debug_open_volt_async
-                      : which == 3 ? debug_open_slider_async
-                      : which == 4 ? debug_open_bri_async
-                                   : debug_open_cc_async, NULL);
+    /* 每项功能关掉时，对应 which 落到 fallback（只开控制中心）；
+     * 这样关闭功能的页面函数不再被引用，gc-sections 才能把它们剔出 ELF。 */
+    void (*fn)(void *) = debug_open_cc_async;
+#if SDGOODS_CC_DATA
+    if (which == 1) fn = debug_open_data_async;
+#endif
+#if SDGOODS_CC_BATTERY
+    if (which == 2) fn = debug_open_volt_async;
+#endif
+#if SDGOODS_CC_AUDIO
+    if (which == 3) fn = debug_open_slider_async;
+#endif
+#if SDGOODS_CC_BRIGHTNESS
+    if (which == 4) fn = debug_open_bri_async;
+#endif
+    sdgoods_lvgl_post(fn, NULL);
 }
 
 static void tap_data(void *ud) { (void)ud; ESP_LOGI(TAG, "tap: Data");       on_data_click(NULL); }
@@ -1489,10 +1523,18 @@ static void open_set(void)
      *   sqrt(96²+50²) = 108.2，+34 = 142.2 ✓ < 180；(276,230) 同 ✓；
      * 下排 caption "Battery" 左下角约 (56,287)，距圆心 sqrt(124²+107²) = 163.8 ✓ < 180。
      * 行距：上排 caption 底 = 130+34+6+17 = 187，下排按钮顶 = 196 ⇒ 净空 9px，不遮挡。 */
+#if SDGOODS_CC_AUDIO
     make_round_btn(s_set, 84,  130, 68, CC_ICON_VOL,  "Volume",     tap_vol,  NULL);
+#endif
+#if SDGOODS_CC_BRIGHTNESS
     make_round_btn(s_set, 180, 130, 68, CC_ICON_BRI,  "Brightness", tap_bri,  NULL);
+#endif
+#if SDGOODS_CC_DATA
     make_round_btn(s_set, 276, 130, 68, CC_ICON_DATA, "Data",       tap_data, NULL);
+#endif
+#if SDGOODS_CC_BATTERY
     make_round_btn(s_set, 84,  230, 68, CC_ICON_BAT,  "Battery",    tap_bat,  NULL);
+#endif
 
     make_bottom_hint(s_set);
 
@@ -1696,11 +1738,22 @@ void sdgoods_cc_open(void)
     /* 应用上下文：小鸟游戏下隐藏 Data / Battery / About，第 5 键改成「返回主页」。 */
     const bool bird = (s_app_ctx == SDGOODS_CC_CTX_BIRD);
 
+    /* 鸟上下文实际启用的按钮数：Home 恒在，音量/亮度按勾选加入。
+     * 位置公式 180 - (N-1)*48 + i*96：N=3→84/180/276，N=2→132/228，N=1→180，
+     * 保证任意勾选组合下整行都绕屏心居中（关掉功能后 Home 不再偏右）。 */
+#define CC_BIRD_N  (1 + SDGOODS_CC_AUDIO + SDGOODS_CC_BRIGHTNESS)
+#define CC_BIRD_X(i) (180 - (CC_BIRD_N - 1) * 48 + (i) * 96)
     if (bird) {
-        /* 小鸟上下文：三个按钮一行居中（cy=169），专注游戏、减少误触。 */
-        make_round_btn(s_cc, 84,  169, 68, CC_ICON_VOL,  "Volume",  tap_vol,  NULL);
-        make_round_btn(s_cc, 180, 169, 68, CC_ICON_BRI,  "Brightness", tap_bri, NULL);
-        make_round_btn(s_cc, 276, 169, 68, CC_ICON_HOME, "Home",    tap_home, NULL);
+        /* 小鸟上下文：一行居中（cy=169），专注游戏、减少误触。
+         * 关闭的功能连按钮一起删 —— 否则 tap_vol/tap_bri 形成引用链留在 ELF。 */
+        int bi = 0;
+#if SDGOODS_CC_AUDIO
+        make_round_btn(s_cc, CC_BIRD_X(bi++), 169, 68, CC_ICON_VOL,  "Volume",  tap_vol,  NULL);
+#endif
+#if SDGOODS_CC_BRIGHTNESS
+        make_round_btn(s_cc, CC_BIRD_X(bi++), 169, 68, CC_ICON_BRI,  "Brightness", tap_bri, NULL);
+#endif
+        make_round_btn(s_cc, CC_BIRD_X(bi++), 169, 68, CC_ICON_HOME, "Home",    tap_home, NULL);
     } else {
         /* 2026-09-26 用户口径：一级控制中心只保留「设置 / 关于 / Power」三个键，
          * 声音、亮度、数据、电池四项全部收进「设置」的二级页（见 open_set）。
@@ -1730,9 +1783,9 @@ void sdgoods_cc_open(void)
                        managed_app ? tap_exit : tap_pwr, NULL);
     }
     /* 一级页实际占用的守卫槽数 —— 设置页的页基线就是 base + 它。
-     * 上面两个分支（小鸟 3 键 / 标准 3 键）当前都是 3；**改动一级页按钮数时必须同步改这里**，
+     * 标准分支恒 3 键；鸟分支随勾选变（CC_BIRD_N）。**改动一级页按钮数必须同步这里**，
      * 否则设置页会从错误的基线取槽（轻则踩槽、重则点错按钮）。 */
-    s_btn_l1_n = 3;
+    s_btn_l1_n = bird ? CC_BIRD_N : 3;
 
     /* 底部小横条：提示「从底部往上滑返回主页」 */
     make_bottom_hint(s_cc);

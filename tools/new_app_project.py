@@ -1,4 +1,15 @@
 #!/usr/bin/env python3
+# 谷仓共创计划 · 谷仓 SDGOODS 开放平台基础工程 · 开发工具
+# https://github.com/SDGOODS/SDGOODS-ESP32S3
+#
+# Copyright (c) 2026 深圳希德创新网络有限公司 (SDGOODS)
+# 「谷仓共创计划」与「谷仓 SDGOODS 开放平台」项目、谷仓次元屏（谷仓电子徽章）设备，
+#   以及本基础代码的著作权与相关权利，均归深圳希德创新网络有限公司所有。
+# SPDX-License-Identifier: Apache-2.0
+#
+# 本工具以 Apache-2.0 发布：可自由商用。详见 LICENSING.md。
+#
+
 # -*- coding: utf-8 -*-
 """派生一个新的独立 app 工程（从本仓库复制并改名），产出「PLANE 形」单应用固件。
 
@@ -155,6 +166,71 @@ TRIM_DELETE_FILES = (
 # 裁剪时按正则改写的内容：(相对工程根, 说明, 正则, 替换)。
 # 每条的**正则必须至少命中一次**，否则 sys.exit 非 0（同上：改错就编译不过）。
 # 正则默认在多行模式下匹配（re.M）；替换里可用 \1 等反向引用。
+# ---------------------------------------------------------------------------
+# 控制中心能力清单（新建固件时勾选，写进派生工程的 cc_features.h）
+# 前四项种子工程原生支持；后四项来自「谷仓牧场」完整控制中心形态，
+# 勾选后由增强资产包提供实现（见谷仓IDE assets/control-center/）。
+# ---------------------------------------------------------------------------
+CC_FEATURES = ("audio", "brightness", "data", "network",
+               "device", "language", "battery", "clock")
+
+
+def write_cc_features(dst, features, dry, log):
+    """生成 cc_features.h：编译期能力开关 + 牧场完整形态标记。"""
+    want = set(features or [])
+    unknown = want - set(CC_FEATURES)
+    if unknown:
+        sys.exit("未知的控制中心能力: %s" % ", ".join(sorted(unknown)))
+    rel = os.path.join(dst, "components", "sdgoods_launcher", "include", "cc_features.h")
+    if dry:
+        log.append("  ~ [控制中心] 生成 cc_features.h（%s）"
+                   % "、".join(f for f in CC_FEATURES if f in want))
+        return
+    os.makedirs(os.path.dirname(rel), exist_ok=True)
+    lines = [
+        "/* 由谷仓IDE 新建固件时的控制中心勾选生成；请勿手改。 */",
+        "#ifndef SDGOODS_CC_FEATURES_H",
+        "#define SDGOODS_CC_FEATURES_H",
+        "",
+    ]
+    for f in CC_FEATURES:
+        lines.append("#define SDGOODS_CC_%s %d" % (f.upper(), 1 if f in want else 0))
+    full = 1 if all(f in want for f in CC_FEATURES) else 0
+    lines += [
+        "#define SDGOODS_CC_PROFILE_FULL %d  /* 1 = 谷仓牧场完整控制中心形态 */" % full,
+        "#endif",
+        "",
+    ]
+    with open(rel, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    log.append("  + [控制中心] cc_features.h：%s（完整形态=%s）"
+               % ("、".join(f for f in CC_FEATURES if f in want) or "无", full))
+
+
+def strip_control_center(dst, dry, log):
+    """一项都没勾 = 这个固件不要控制中心：把 sdgoods_cc.c 从编译里摘掉。
+
+    BSP 侧 sdgoods_app_shell.c 的 sdgoods_cc_open 有 weak 空实现（见那个文件末尾），
+    强符号不在 ⇒ 顶部下滑什么都不弹，控制中心代码一个字节都不进 ELF。
+    **必须在 transform_to_plane_shape / apply_full_cc 之后调用**，否则它们可能把那行又加回来。
+    """
+    cmake = os.path.join(dst, "components", "sdgoods_launcher", "CMakeLists.txt")
+    if dry:
+        # dry-run 时目标还没复制出来，CMakeLists 不存在属正常，不能当成错误
+        log.append("  ~ [控制中心] 未勾选任何功能：将移除 sdgoods_cc.c（dry-run）")
+        return
+    if not os.path.isfile(cmake):
+        sys.exit("✗ 控制中心未勾选，但找不到 launcher CMakeLists：%s" % cmake)
+    with open(cmake, "r", encoding="utf-8") as fh:
+        txt = fh.read()
+    out, n = re.subn(r'^[ \t]*"src/sdgoods_cc\.c"[^\n]*\n', "", txt, count=1, flags=re.M)
+    if n != 1:
+        sys.exit("✗ 控制中心未勾选，但找不到 sdgoods_cc.c 的编译锚点（CMakeLists 变了？）")
+    with open(cmake, "w", encoding="utf-8") as fh:
+        fh.write(out)
+    log.append("  - [控制中心] 未勾选任何功能：移除 sdgoods_cc.c（无控制中心，代码不进 ELF）")
+
+
 TRIM_PATCHES = (
     # ---- ① 图标字体：去掉对 cn_font_* 的编译期引用 ----
     (
@@ -236,15 +312,22 @@ TRIM_PATCHES = (
     ),
     (
         "components/sdgoods_board/src/sdgoods_audio.c",
+        "音频：删 #include \"sdgoods_wifi.h\"（Wi-Fi 已裁，头文件也已删）",
+        r'^#include "sdgoods_wifi\.h"[^\n]*\n',
+        "",
+    ),
+    (
+        "components/sdgoods_board/src/sdgoods_audio.c",
         "音频：rf_quiet_for_mic 改为空实现（无 Wi-Fi 可停）",
-        r'static void rf_quiet_for_mic\(bool quiet\)\n'
+        # 锚点只钉「函数签名 + 函数体整体」，不钉函数体内部的语句。
+        # 原规则逐行写死了 esp_wifi_stop/start 的 if/else，源码后来在 else 分支
+        # 补了 sdgoods_wifi_apply_tx_power() 与一段注释，锚点立刻 0 命中，
+        # 导致整个最小体积派生被拒。收尾用 ^\} 钉函数结束（内部 if/else 的
+        # 大括号有缩进，不会误命中），既容忍函数体演进，又不会吃掉后面的函数。
+        r'^static void rf_quiet_for_mic\(bool quiet\)\n'
         r'\{\n'
-        r'    if \(quiet\) \{\n'
-        r'        \(void\)esp_wifi_stop\(\);\n'
-        r'    \} else \{\n'
-        r'        \(void\)esp_wifi_start\(\);\n'
-        r'    \}\n'
-        r'\}\n',
+        r'.*?'
+        r'^\}\n',
         "static void rf_quiet_for_mic(bool quiet)\n"
         "{\n"
         "    /* ［派生工程「最小体积」裁剪］本工程没有 Wi-Fi，射频静噪无事可做\n"
@@ -1238,6 +1321,9 @@ def main():
     ap.add_argument("--no-trim", action="store_true",
                     help="【默认是「最小体积」】跳过裁剪：保留蓝牙/Wi-Fi 与中文字库，"
                          "得到与种子工程同等能力的完整工程（体积大 ~1MB+）")
+    ap.add_argument("--cc-features", default=None,
+                    help="控制中心勾选，逗号分隔：audio,brightness,data,network,device,language,battery,clock；"
+                         "不给=全部启用（谷仓牧场完整控制中心形态）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要做什么，不写文件/不编译")
     args = ap.parse_args()
 
@@ -1300,7 +1386,17 @@ def main():
     if os.path.exists(dest):
         sys.exit("目标已存在，终止: %s" % dest)
 
-    trim = not args.no_trim
+    if args.cc_features is None:
+        feats = list(CC_FEATURES)                  # 默认全选 = 牧场完整形态
+    else:
+        feats = [x.strip() for x in args.cc_features.split(",") if x.strip()]
+    # 勾了牧场独有能力（网络/设备/语言/时钟）就必须保留 Wi-Fi 与中文字库，
+    # 最小体积裁剪会把这两样删掉 ⇒ 强制不裁剪，否则编译不过。
+    _full = {"network", "device", "language", "clock"}
+    if feats and _full.intersection(feats):
+        trim = False
+    else:
+        trim = not args.no_trim
 
     # ④ 预检：种子工程必须能被本脚本裁剪。**放在复制/删除之前** —— 见 precheck_seed() 的说明。
     precheck_seed(seed_dir, trim=trim)
@@ -1319,7 +1415,29 @@ def main():
     if args.dry_run:
         log.insert(0, "  + 复制 %d 个文件（已跳过 .git / dist / build*）" % counter[0])
     patch_project(seed_dir, dest, base, name_zh, args.dry_run, log)
+    write_cc_features(dest, feats, args.dry_run, log)
     transform_to_plane_shape(dest, base, greeting, args.dry_run, log, trim=trim)
+
+    # 全勾选 = 谷仓牧场完整控制中心形态：把 profile 应用到派生工程。
+    # 这会把平台层升级到牧场版本（8 页 + Wi-Fi + 字体包 + 设备配对），
+    # 因此只有真正勾了牧场独有能力时才应用，避免影响精简派生。
+    full_feats = {"network", "device", "language", "clock"}
+    if full_feats.intersection(feats):
+        apply_script = os.path.join(script_dir, "apply_full_cc.py")
+        cmd = [sys.executable, apply_script, dest]
+        if args.dry_run:
+            cmd.append("--dry-run")
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        if r.returncode != 0:
+            sys.exit("✗ 完整控制中心应用失败：\n" + (r.stderr or r.stdout)[-600:])
+        for line in (r.stdout or "").splitlines():
+            if line and not line.startswith("[apply_full_cc]"):
+                log.append("  " + line)
+
+    # 一项功能都没勾 = 整个控制中心都不要：最后一步摘掉 sdgoods_cc.c 编译
+    # （必须放在 transform / apply_full_cc 之后，避免它们把锚点加回来）。
+    if not feats:
+        strip_control_center(dest, args.dry_run, log)
 
     for l in log:
         print(l)

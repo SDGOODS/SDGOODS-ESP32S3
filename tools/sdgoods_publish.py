@@ -75,11 +75,20 @@ def _api_base(args):
     return base
 
 
+# 🔴 生产站点在 Cloudflare 后面，它按 **User-Agent** 拦「非浏览器签名」：
+#    urllib 默认的 `Python-urllib/3.x` 会被判 Error 1010 browser_signature_banned
+#    ⇒ 所有 MCP / REST 调用直接 403（2026-11-25 实测，同一台机器用浏览器 UA 的 curl 就 200）。
+#    这里给一个固定的桌面浏览器 UA（不带版本号差异，避免每季度又要改）。
+DEFAULT_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+              "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+
 def _req(method, url, *, token=None, body=None, raw=None, content_type=None,
          extra_headers=None, timeout=60):
     """发一次 HTTP 请求。body=dict 走 JSON；raw=bytes 走裸字节（用于 PUT 到对象存储）。"""
     data = None
-    headers = dict(extra_headers or {})
+    headers = {"User-Agent": DEFAULT_UA}
+    headers.update(extra_headers or {})
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -471,7 +480,7 @@ def mcp_rest_get_firmware(base, token, fw_id):
     """
     req = urllib.request.Request(
         base.rstrip("/") + "/firmwares/" + fw_id,
-        headers={"Authorization": "Bearer " + token})
+        headers={"Authorization": "Bearer " + token, "User-Agent": DEFAULT_UA})
     # 走无代理直连（生产是正式网，代理不可达）
     op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     r = op.open(req, timeout=30)

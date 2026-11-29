@@ -145,13 +145,17 @@ __attribute__((weak)) void sdgoods_console_ext_cmd(char c)
      *   截到的还是上一页。启动器自己也有一套（小写 c/d/b，见 main/launcher_main.c）。 */
     case 'C':
     case 'D':
-    case 'B': {
+    case 'B':
+    case 'b':   /* 小写 b = 亮度页（which=4，2026-11-29 加：验自动亮度开关 UI） */
+    case 'l': {   /* 小写 l = 语言页（which=13，2026-11-29 加：验语言包下载器是否接线） */
         if (!sdgoods_cc_debug_open) {
             ESP_LOGW(TAG, "'%c': launcher component not linked, no-op", c);
             break;
         }
-        const int which = (c == 'C') ? 0 : (c == 'D') ? 1 : 2;
-        ESP_LOGI(TAG, "'%c': opening control center page %d (0=main 1=data 2=battery)", c, which);
+        const int which = (c == 'C') ? 0 : (c == 'D') ? 1
+                        : (c == 'B') ? 2 : (c == 'b') ? 4 : 13;
+        ESP_LOGI(TAG, "'%c': opening control center page %d (0=main 1=data 2=battery 4=bri 13=lang)",
+                 c, which);
         sdgoods_cc_debug_open(which);
         break;
     }
@@ -173,6 +177,10 @@ __attribute__((weak)) void sdgoods_console_ext_cmd(char c)
     case '7':   /* 点按左缘 (20,180)：落在 SWIPE_BACK 带几何范围内（x 0..55） */
         ESP_LOGI(TAG, "'7': synth tap left edge (20,180)");
         sdgoods_tap_synth(20, LCD_HEIGHT / 2, 0, 0, 1);
+        break;
+    case 'a':   /* 合成点按亮度页「自动亮度」开关中心 (180,263)：验证开关代判与降级 */
+        ESP_LOGI(TAG, "'a': synth tap auto-brightness switch (180,263)");
+        sdgoods_tap_synth(LCD_WIDTH / 2, 263, 0, 0, 1);
         break;
     /* '8' / '9' 成对夹住 TOP_ZONE 的边界（2026-11-01 实测：
      *   TOP_ZONE = 50，捕获层尺寸 LCD_WIDTH x 50 @ (0,0) ⇒ 覆盖 y 0..49。
