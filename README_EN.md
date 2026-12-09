@@ -56,6 +56,38 @@ An **ESP32-S3 + 360×360 round touch screen** wearable badge that can be worn as
 
 > Why these specs matter: the 360×360 **circle** clips the corners — all UI must fit inside the round-screen safe rectangle (the platform provides `SDG_UI_SAFE_X/Y/W/H` grid constants); 8MB PSRAM fits full LVGL frame buffers and fairly large image assets. The app layer must **not** copy pin constants from `components/sdgoods_board/include/board_pins.h`.
 
+---
+
+## ⚠️ These 8 pins are off-limits (misusing one can brick the device)
+
+`0 / 3 / 19 / 20 / 43 / 44 / 45 / 46` — boot strapping pins, the USB data lines (D− / D+),
+and the UART0 download port. **None of these violations show up once the firmware is running;
+they only strike at flash / reset time** — so "it compiles, it runs, the screen is fine" is
+never proof that you got away with it.
+
+| Pin | What it is | What goes wrong |
+|---|---|---|
+| **45** | VDD_SPI voltage select (strap) | pulled high at reset ⇒ flash rail drops to **1.8V** ⇒ ROM cannot even load the 2nd-stage bootloader ⇒ **black screen, no serial port** |
+| **19 / 20** | USB D− / D+ (the only USB path on S3, no alternative pins) | configuring them kills the port instantly, and **a reset will not bring it back** |
+| **0** | Boot mode (strap) | held low at reset ⇒ device stops in download mode on every power-up; firmware never runs |
+| **43 / 44** | UART0 TXD / RXD = ROM download port | blocks the **only remaining recovery path** once USB is dead |
+| **3** | JTAG source strap + **audio PA enable (already used by the BSP)** | steals the PA; repurposing it makes the amplifier switch on randomly |
+| **46** | ROM log switch (strap) | mildest: you just lose the ROM banner |
+
+Three independent guards are in place:
+
+| Guard | When it fires | Catches |
+|---|---|---|
+| **Compile-time block** (`__attribute__((error))` in `board_pins.h`) | `idf.py build` fails immediately, **with the reason printed in the error** | macro names such as `GPIO_NUM_45` |
+| **Static check** `tools/check_reserved_pins.py` | before commit / CI (see `AGENTS.md` §8) | numeric forms: `#define X_GPIO 45`, `1ULL << 19`, `gpio_set_level(45,…)` |
+| **AI hard rule** | whenever an AI reads this repo (`AGENTS.md`, `sdgoods-ai/agent/sdgoods-dev.md`) | everything |
+
+> On this board (58 mm round, 9 mm thick, **no exposed header**) only `1 / 8 / 14 / 39` are free,
+> and 39 is MTCK while 40 / 41 / 42 are taken by the display ⇒ **there are effectively zero pins
+> available for user wiring**. If you need new hardware capability, align with the platform team
+> first — do not pick pins yourself. Full rationale: top of
+> `components/sdgoods_board/include/board_pins.h`.
+
 ### On-device preview (samples shipped in this repo: Home + Flappy bird, single-player)
 
 | Home | Flappy bird |

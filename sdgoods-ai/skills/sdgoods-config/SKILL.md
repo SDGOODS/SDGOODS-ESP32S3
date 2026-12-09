@@ -52,7 +52,15 @@ idf.py menuconfig
 关掉后 `SDGOODS_CAP_SCREENSHOT` 不再暴露，网页上传页会提示「先在 BSP 启用再重烧」。
 
 ### 3) 改 GPIO / 板级引脚
-只改 `components/sdgoods_board/include/board_pins.h` 里的对应 `#define`（如 `BOARD_I2C_SCL`、`BOARD_TOUCH_GPIO_INT`、`BOARD_AUDIO_PA_EN_GPIO`）。改完整编；引脚冲突会在编译/运行期暴露。
+只改 `components/sdgoods_board/include/board_pins.h` 里的对应 `#define`（如 `BOARD_I2C_SCL`、`BOARD_TOUCH_GPIO_INT`、`BOARD_AUDIO_PA_EN_GPIO`）。改完整编。
+
+🔴 **别信「编译能过、跑起来也正常就没事」**：strap 引脚冲突**既不在编译期、也不在运行期暴露**，只在刷机 / 复位那一瞬间发作。下面 8 个脚禁止分配给业务逻辑：
+
+`0 / 3 / 19 / 20 / 43 / 44 / 45 / 46`
+
+（启动 strap：0 / 3 / 45 / 46；USB D−/D+：19 / 20；UART0 下载口：43 / 44。其中最狠的是 **45** —— 复位时被拉高会把 SPI flash 供电切到 1.8V，ROM 连引导层都装不进来，整机全黑无串口；其次是 **19 / 20**，固件一配就当场断线且复位回不来。）
+
+**完整理由与形式见 `board_pins.h` 顶部「保留引脚清单」，两处口径不一致时以那边为准。** 这块板子上其实只剩 `1 / 8 / 14 / 39` 四个脚是空的，且一个都没引出来 —— 加 GPIO 之前先查占用。
 
 ### 4) 改 Flash / PSRAM / CPU / 槽位等
 在 `sdkconfig.defaults` 改（`CONFIG_ESPTOOLPY_FLASHSIZE_*`、`CONFIG_SPIRAM_*`、`CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ`、`CONFIG_SDGOODS_APP_SLOTS`）。
